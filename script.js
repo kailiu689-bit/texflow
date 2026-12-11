@@ -216,10 +216,13 @@ function sanitizePastedHtml(html) {
     "S",
     "SPAN",
     "STRONG",
+    "SUB",
+    "SUP",
     "TABLE",
     "TBODY",
     "TD",
     "TH",
+    "THEAD",
     "TR",
     "U",
     "UL",
@@ -414,6 +417,8 @@ function renderTextBlock(block) {
     return renderAssetFigure(block.asset);
   }
 
+  if (block.type === "word-table") return block.html;
+
   if (block.type === "divider") {
     return `<hr class="section-divider" />`;
   }
@@ -553,7 +558,7 @@ function renderAssetGallery() {
 
 function renderToc(blocks) {
   const headings = previewDirty
-    ? Array.from(preview.querySelectorAll("h2"), (node) => ({ text: node.textContent }))
+    ? Array.from(preview.querySelectorAll("h2:not([data-word-table] *)"), (node) => ({ text: node.textContent }))
     : blocks.filter((block) => block.type === "heading");
 
   tocPopover.innerHTML = headings.length
@@ -686,6 +691,7 @@ function buildMarkdownOutput(headingPrefix = "##") {
     return Array.from(preview.children, (node) => {
       if (node.matches("h2")) return `${headingPrefix ? `${headingPrefix} ` : ""}${node.innerText.trim()}`;
       if (node.matches("hr")) return "";
+      if (node.matches("[data-word-table]")) return node.innerText.trim() || "【Word 表格】";
       if (node.querySelector("img")) return `【图片位置：${node.querySelector("img").alt || "文档图片"}，请在公众号后台插入原图】`;
       return node.innerText.trim();
     }).filter(Boolean).join("\n\n");
@@ -695,6 +701,7 @@ function buildMarkdownOutput(headingPrefix = "##") {
   const blocksForCopy = withDividers(withAutoBoxes(formattedBlocks)).filter((block) => block.type !== "divider");
   const blockToText = (block) => {
     if (block.type === "image") return `【图片位置：${block.asset.alt || "文档图片"}，请在公众号后台插入原图】`;
+    if (block.type === "word-table") return block.text;
     if (block.type === "heading") return `${prefix}${stripMarkdownMarkers(block.text)}`;
     if (block.type === "callout") return `${stripMarkdownMarkers(block.title || "重点")}：${stripMarkdownMarkers(block.text)}`;
     return stripMarkdownMarkers(block.text || "");
@@ -849,15 +856,22 @@ async function buildEditedPreviewHtmlOutput(nodes = Array.from(preview.children)
   for (const node of nodes) {
     if (window.getComputedStyle(node).display === "none") continue;
     const copy = node.cloneNode(true);
-    inlineComputedStyles(copy, node);
-    copy.querySelectorAll("h2").forEach((heading) => heading.appendChild(createHeadingLine(heading)));
-    if (copy.matches("h2")) copy.appendChild(createHeadingLine(copy));
+    if (!copy.matches("[data-word-table]")) {
+      inlineComputedStyles(copy, node);
+      copy.querySelectorAll("h2").forEach((heading) => heading.appendChild(createHeadingLine(heading)));
+      if (copy.matches("h2")) copy.appendChild(createHeadingLine(copy));
+    }
     clone.appendChild(copy);
   }
   const metrics = { imageCount: 0, totalImageBytes: 0, fallbackImages: 0 };
   const images = Array.from(clone.querySelectorAll("img"));
   for (let offset = 0; offset < images.length; offset += 3) {
     await Promise.all(images.slice(offset, offset + 3).map(async (image) => {
+      if (image.closest("[data-word-table]")) {
+        metrics.imageCount += 1;
+        if (image.src.startsWith("data:")) metrics.totalImageBytes += dataUrlSize(image.src);
+        return;
+      }
       try {
         const compressed = await compressImageForWechat({ src: image.src }, imageOptions);
         image.src = compressed.src;
@@ -940,9 +954,12 @@ function sanitizeWechatHtml(html) {
     node.removeAttribute("class");
     node.removeAttribute("id");
     node.removeAttribute("spellcheck");
+    const inWordTable = Boolean(node.closest("[data-word-table]"));
     for (const attribute of Array.from(node.attributes)) {
+      if (attribute.name === "data-word-table") continue;
       if (attribute.name.startsWith("on") || attribute.name.startsWith("data-")) node.removeAttribute(attribute.name);
     }
+    if (inWordTable) return;
     for (const property of ["text-align", "text-align-last"]) {
       if (node.style.getPropertyValue(property)) {
         const direction = node.closest('[dir="rtl"]') ? "rtl" : node.style.direction || "ltr";
@@ -954,6 +971,7 @@ function sanitizeWechatHtml(html) {
     }
   });
 
+  holder.querySelectorAll("[data-word-table]").forEach((node) => node.removeAttribute("data-word-table"));
   return holder.innerHTML;
 }
 
@@ -1510,6 +1528,16 @@ function parseDocxHtml(container) {
 
     if (node.nodeType !== Node.ELEMENT_NODE) return;
 
+    if (node.tagName === "TABLE") {
+      const holder = document.createElement("div");
+      holder.innerHTML = sanitizePastedHtml(node.outerHTML);
+      const table = holder.firstElementChild;
+      table.setAttribute("data-word-table", "");
+      const text = Array.from(table.rows, (row) => Array.from(row.cells, (cell) => cell.textContent).join("\t")).join("\n").trim();
+      blocks.push({ type: "word-table", html: table.outerHTML, text: text || "【Word 表格】" });
+      return;
+    }
+
     if (node.tagName === "IMG") {
       pushImage(node);
       return;
@@ -1617,7 +1645,7 @@ async function extractFileText(file) {
 }
 
 sourceText.addEventListener("input", () => {
-  if (previewDirty || importedBlocks?.some((block) => block.type === "image")) {
+  if (previewDirty || importedBlocks?.some((block) => block.type === "image" || block.type === "word-table")) {
     updateStats();
     inputState.textContent = "原文已改";
     setFileStatus("已保留右侧编辑内容。要使用新原文，请点“一键排版”；可用撤销恢复。");
@@ -1744,7 +1772,7 @@ tocPopover.addEventListener("click", (event) => {
   if (!button) return;
 
   const headingIndex = Number(button.dataset.scrollHeading);
-  const heading = preview.querySelectorAll("h2")[headingIndex];
+  const heading = preview.querySelectorAll("h2:not([data-word-table] *)")[headingIndex];
   if (heading) heading.scrollIntoView({ behavior: "smooth", block: "start" });
   tocPopover.classList.remove("open");
 });

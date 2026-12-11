@@ -190,7 +190,7 @@ function changePreviewBlock(action) {
     return;
   }
   if (["heading", "paragraph"].includes(action)) {
-    if (block.matches("figure,aside,hr") || block.querySelector("img")) {
+    if (block.matches("figure,aside,hr,table") || block.querySelector("img")) {
       setFileStatus("请点选文字段落，再转换标题或正文。");
       return;
     }

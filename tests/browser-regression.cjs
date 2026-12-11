@@ -198,6 +198,48 @@ async function check(name, fn) {
     await page.waitForFunction(() => fileStatus.classList.contains('error'));
     assert.equal(await page.locator('#preview').innerHTML(), before);
   });
+  await check('docx-table-preserved-in-wechat-copy', async (page) => {
+    await page.locator('#fileInput').setInputFiles(path.join(__dirname, 'fixtures/table.docx'));
+    await page.waitForFunction(() => fileStatus.textContent.includes('已导入'));
+    const table = page.locator('#preview > table');
+    assert.equal(await table.count(), 1, '导入时表格应保持为一个整体');
+    const original = await table.evaluate((node) => {
+      const copy = node.cloneNode(true);
+      copy.removeAttribute('data-word-table');
+      return copy.outerHTML;
+    });
+    assert.match(original, /<thead>/);
+    assert.match(original, /colspan="2"/);
+    assert.match(original, /rowspan="2"/);
+    assert.match(original, /<strong>保留加粗<\/strong><sup>2<\/sup>/);
+    assert.match(original, /data:image\/png;base64,/);
+    assert.match(original, /保留<br>换行/);
+    await page.locator('[data-theme="block"]').click();
+    assert.equal(await table.locator('p').first().evaluate((node) => getComputedStyle(node).paddingLeft), '0px');
+    await page.reload();
+    await page.waitForFunction(() => draftReady);
+    await page.locator('#copyButton').click();
+    await page.waitForFunction(() => copyButton.textContent === '已复制');
+    const clipboard = await page.evaluate(async () => {
+      const items = await navigator.clipboard.read();
+      const holder = document.createElement('div');
+      holder.innerHTML = await (await items[0].getType('text/html')).text();
+      const table = holder.querySelector('table');
+      return { html: table.outerHTML, before: table.previousElementSibling.textContent, after: table.nextElementSibling.textContent };
+    });
+    assert.equal(clipboard.html, original);
+    assert.match(clipboard.before, /表格之前的正文/);
+    assert.match(clipboard.after, /表格之后的正文/);
+    const segmentTable = await page.evaluate(async () => {
+      const segment = createCopySegments().find(({ nodes }) => nodes.some((node) => node.matches('table')));
+      await copyPreviewSegment(segment);
+      const items = await navigator.clipboard.read();
+      const holder = document.createElement('div');
+      holder.innerHTML = await (await items[0].getType('text/html')).text();
+      return holder.querySelector('table').outerHTML;
+    });
+    assert.equal(segmentTable, original);
+  });
   await check('clipboard-all-copy-paths', async (page) => {
     await page.locator('#sourceText').fill(sample);
     await page.locator('#preview > p').first().fill('编辑后的正文也必须复制成功。');
